@@ -12,7 +12,7 @@ use std::fmt::Debug;
 
 use anyhow::{bail, Context, Result};
 use askama::Template;
-use filters::header_escape_name;
+use filters::header_escape_name_inner;
 use heck::{ToLowerCamelCase, ToShoutySnakeCase, ToUpperCamelCase};
 use serde::{Deserialize, Serialize};
 use uniffi_bindgen::interface::*;
@@ -556,11 +556,11 @@ fn object_interface_name(ci: &ComponentInterface, obj: &Object) -> String {
 // *sigh* - same thing for a trait, which might be either Object or CallbackInterface.
 // (we should either fold it into object or kill it!)
 fn trait_interface_name(ci: &ComponentInterface, trait_ty: &Type) -> Result<String> {
-    let Some(module_path) = trait_ty.module_path() else {
+    let Some(crate_name) = trait_ty.crate_name() else {
         bail!("Invalid trait_type: {trait_ty:?}");
     };
-    let Some(ci_look) = ci.find_component_interface(module_path) else {
-        anyhow::bail!("no interface with module_path: {}", module_path);
+    let Some(ci_look) = ci.find_component_interface(crate_name) else {
+        anyhow::bail!("no interface with crate_name: {}", crate_name);
     };
 
     let (obj_name, has_callback_interface) = match trait_ty {
@@ -630,7 +630,7 @@ impl KotlinCodeOracle {
 
     /// `var_name` without the backticks.  Useful for using in `@Structure.FieldOrder`.
     pub fn var_name_raw(&self, nm: &str) -> String {
-        header_escape_name(&nm.to_lower_camel_case()).unwrap()
+        header_escape_name_inner(&nm.to_lower_camel_case())
     }
 
     /// Get the idiomatic Kotlin rendering of an individual enum variant.
@@ -934,6 +934,7 @@ mod filters {
 
     pub(super) fn type_name(
         as_ct: &impl AsCodeType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         Ok(as_ct.as_codetype().type_label(ci))
@@ -942,27 +943,28 @@ mod filters {
     // Workaround problem with impl AsCodeType for &Variant (see variant.rs).
     pub fn variant_type_name(
         v: &Variant,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         Ok(VariantCodeType { v: v.clone() }.type_label(ci))
     }
 
-    pub(super) fn canonical_name(as_ct: &impl AsCodeType) -> Result<String, askama::Error> {
+    pub(super) fn canonical_name(as_ct: &impl AsCodeType, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(as_ct.as_codetype().canonical_name())
     }
 
-    pub(super) fn ffi_converter_name(as_ct: &impl AsCodeType) -> Result<String, askama::Error> {
+    pub(super) fn ffi_converter_name(as_ct: &impl AsCodeType, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(as_ct.as_codetype().ffi_converter_name())
     }
 
-    pub(super) fn lower_fn(as_ct: &impl AsCodeType) -> Result<String, askama::Error> {
+    pub(super) fn lower_fn(as_ct: &impl AsCodeType, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(format!(
             "{}.lower",
             as_ct.as_codetype().ffi_converter_name()
         ))
     }
 
-    pub(super) fn allocation_size_fn(as_ct: &impl AsCodeType) -> Result<String, askama::Error> {
+    pub(super) fn allocation_size_fn(as_ct: &impl AsCodeType, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(format!(
             "{}.allocationSize",
             as_ct.as_codetype().ffi_converter_name()
@@ -971,6 +973,7 @@ mod filters {
 
     pub(super) fn write_fn(
         as_ct: &impl AsType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         if let Some(external_type_name) = KotlinCodeOracle.as_external_type(ci, as_ct) {
@@ -986,20 +989,21 @@ mod filters {
         }
     }
 
-    pub(super) fn lift_fn(as_ct: &impl AsCodeType) -> Result<String, askama::Error> {
+    pub(super) fn lift_fn(as_ct: &impl AsCodeType, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(format!("{}.lift", as_ct.as_codetype().ffi_converter_name()))
     }
 
-    pub(super) fn ffi_type(type_: &impl AsType) -> askama::Result<FfiType, askama::Error> {
+    pub(super) fn ffi_type(type_: &impl AsType, _: &dyn askama::Values) -> askama::Result<FfiType, askama::Error> {
         Ok(type_.as_type().into())
     }
 
-    pub(super) fn need_non_null_assertion(_type_: &FfiType) -> Result<bool, askama::Error> {
+    pub(super) fn need_non_null_assertion(_type_: &FfiType, _: &dyn askama::Values) -> Result<bool, askama::Error> {
         Ok(false)
     }
 
     pub(super) fn read_fn(
         as_ct: &impl AsType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         if let Some(external_type_name) = KotlinCodeOracle.as_external_type(ci, as_ct) {
@@ -1014,6 +1018,7 @@ mod filters {
 
     pub fn render_default(
         default: &DefaultValue,
+        _: &dyn askama::Values,
         as_ct: &impl AsType,
         ci: &ComponentInterface,
         config: &Config,
@@ -1038,7 +1043,7 @@ mod filters {
     }
 
     // Get the idiomatic Kotlin rendering of an individual enum variant's discriminant
-    pub fn variant_discr_literal(e: &Enum, index: &usize) -> Result<String, askama::Error> {
+    pub fn variant_discr_literal(e: &Enum, _: &dyn askama::Values, index: &usize) -> Result<String, askama::Error> {
         let literal = e.variant_discr(*index).expect("invalid index");
         match literal {
             // Kotlin doesn't convert between signed and unsigned by default
@@ -1049,10 +1054,10 @@ mod filters {
         }
     }
 
-    pub fn should_generate_equals_hash_code_record(record: &Record) -> Result<bool, askama::Error> {
+    pub fn should_generate_equals_hash_code_record(record: &Record, _: &dyn askama::Values) -> Result<bool, askama::Error> {
         Ok(record.fields().iter().any(|f| {
             matches!(
-                as_data_class_field_type(f),
+                as_data_class_field_type_inner(f),
                 Ok(DataClassFieldType::Bytes | DataClassFieldType::NullableBytes)
             )
         }))
@@ -1060,16 +1065,17 @@ mod filters {
 
     pub fn should_generate_equals_hash_code_enum_variant(
         variant: &Variant,
+        _: &dyn askama::Values,
     ) -> Result<bool, askama::Error> {
         Ok(variant.fields().iter().any(|f| {
             matches!(
-                as_data_class_field_type(f),
+                as_data_class_field_type_inner(f),
                 Ok(DataClassFieldType::Bytes | DataClassFieldType::NullableBytes)
             )
         }))
     }
 
-    pub fn as_data_class_field_type(
+    fn as_data_class_field_type_inner(
         as_ct: &impl AsType,
     ) -> Result<DataClassFieldType, askama::Error> {
         fn as_bytes_field_type_inner(type_: &Type) -> DataClassFieldType {
@@ -1088,15 +1094,68 @@ mod filters {
         Ok(as_bytes_field_type_inner(&as_ct.as_type()))
     }
 
+    pub fn as_data_class_field_type(
+        as_ct: &impl AsType,
+        _: &dyn askama::Values,
+    ) -> Result<DataClassFieldType, askama::Error> {
+        as_data_class_field_type_inner(as_ct)
+    }
+
+    fn serializable_record_inner(
+        record: &Record,
+        ci: &ComponentInterface,
+    ) -> Result<bool, askama::Error> {
+        for field in record.fields() {
+            if !serializable_type(&field.as_type(), ci)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn serializable_enum_inner(enum_: &Enum, ci: &ComponentInterface) -> Result<bool, askama::Error> {
+        if ci.is_name_used_as_error(enum_.name()) {
+            return Ok(false);
+        }
+
+        if enum_.is_flat() {
+            let Some(variant_discr_type) = enum_.variant_discr_type() else {
+                return Ok(true);
+            };
+            return serializable_type(variant_discr_type, ci);
+        }
+
+        // Unlike records or enum variants, if any of the variants are serializable, the
+        // enum can be marked as serializable.
+        for variant in enum_.variants() {
+            if serializable_enum_variant_inner(variant, ci)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn serializable_enum_variant_inner(
+        variant: &Variant,
+        ci: &ComponentInterface,
+    ) -> Result<bool, askama::Error> {
+        for field in variant.fields() {
+            if !serializable_type(&field.as_type(), ci)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn serializable_type(type_: &Type, ci: &ComponentInterface) -> Result<bool, askama::Error> {
         Ok(match type_ {
             Type::Object { .. } | Type::CallbackInterface { .. } => false,
-            Type::Record { name, .. } => serializable_record(
+            Type::Record { name, .. } => serializable_record_inner(
                 ci.get_record_definition(name)
                     .ok_or_else(|| to_askama_error(&format!("could not find record '{name}'")))?,
                 ci,
             )?,
-            Type::Enum { name, .. } => serializable_enum(
+            Type::Enum { name, .. } => serializable_enum_inner(
                 ci.get_enum_definition(name)
                     .ok_or_else(|| to_askama_error(&format!("could not find enum '{name}'")))?,
                 ci,
@@ -1116,52 +1175,27 @@ mod filters {
 
     pub fn serializable_record(
         record: &Record,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<bool, askama::Error> {
-        for field in record.fields() {
-            if !serializable_type(&field.as_type(), ci)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        serializable_record_inner(record, ci)
     }
 
-    pub fn serializable_enum(enum_: &Enum, ci: &ComponentInterface) -> Result<bool, askama::Error> {
-        if ci.is_name_used_as_error(enum_.name()) {
-            return Ok(false);
-        }
-
-        if enum_.is_flat() {
-            let Some(variant_discr_type) = enum_.variant_discr_type() else {
-                return Ok(true);
-            };
-            return serializable_type(variant_discr_type, ci);
-        }
-
-        // Unlike records or enum variants, if any of the variants are serializable, the
-        // enum can be marked as serializable.
-        for variant in enum_.variants() {
-            if serializable_enum_variant(variant, ci)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub fn serializable_enum(enum_: &Enum, _: &dyn askama::Values, ci: &ComponentInterface) -> Result<bool, askama::Error> {
+        serializable_enum_inner(enum_, ci)
     }
 
     pub fn serializable_enum_variant(
         variant: &Variant,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<bool, askama::Error> {
-        for field in variant.fields() {
-            if !serializable_type(&field.as_type(), ci)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        serializable_enum_variant_inner(variant, ci)
     }
 
     pub fn ffi_type_name_by_value(
         type_: &FfiType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.ffi_type_label_by_value(type_, ci))
@@ -1169,6 +1203,7 @@ mod filters {
 
     pub fn ffi_type_name(
         type_: &FfiType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.ffi_type_label(type_, ci))
@@ -1176,6 +1211,7 @@ mod filters {
 
     pub fn ffi_as_callback(
         type_: &FfiType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<Option<FfiCallbackFunction>, askama::Error> {
         let FfiType::Callback(callback_name) = type_ else {
@@ -1202,6 +1238,7 @@ mod filters {
     /// passed to a FFI function.
     pub fn ffi_callback_needs_casting_native(
         ffi_callback: &FfiCallbackFunction,
+        _: &dyn askama::Values,
     ) -> Result<bool, askama::Error> {
         Ok(ffi_callback.has_rust_call_status_arg()
             || ffi_callback.arguments().iter().any(|a| {
@@ -1218,6 +1255,7 @@ mod filters {
     /// Convert a local RustBuffer to an external RustBuffer.
     pub fn ffi_cast_to_external_rust_buffer_if_needed(
         type_: &FfiType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         let FfiType::RustBuffer(Some(metadata)) = type_ else {
@@ -1232,6 +1270,7 @@ mod filters {
     /// Convert an external RustBuffer to a local RustBuffer.
     pub fn ffi_cast_to_local_rust_buffer_if_needed(
         type_: &FfiType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         let FfiType::RustBuffer(Some(metadata)) = type_ else {
@@ -1243,17 +1282,23 @@ mod filters {
         Ok(format!(".from{}ToLocal()", metadata.name))
     }
 
-    /// Append a `_` if the name is a valid c/c++ keyword
-    pub fn header_escape_name(nm: &str) -> Result<String, askama::Error> {
+    /// Append a `_` if the name is a valid c/c++ keyword (inner version for Rust calls)
+    pub(super) fn header_escape_name_inner(nm: &str) -> String {
         if CPP_KEYWORDS.contains(&nm) {
-            Ok(format!("{nm}_"))
+            format!("{nm}_")
         } else {
-            Ok(nm.to_owned())
+            nm.to_owned()
         }
+    }
+
+    /// Append a `_` if the name is a valid c/c++ keyword
+    pub fn header_escape_name(nm: &str, _: &dyn askama::Values) -> Result<String, askama::Error> {
+        Ok(header_escape_name_inner(nm))
     }
 
     pub fn header_ffi_type_name(
         type_: &FfiType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.ffi_type_label_header(type_, ci))
@@ -1261,60 +1306,63 @@ mod filters {
 
     pub fn ffi_type_name_for_ffi_struct(
         type_: &FfiType,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.ffi_type_label_for_ffi_struct(type_, ci))
     }
 
-    pub fn ffi_default_value(type_: FfiType) -> Result<String, askama::Error> {
+    pub fn ffi_default_value(type_: FfiType, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.ffi_default_value(&type_))
     }
 
     /// Get the idiomatic Kotlin rendering of a function name.
     pub fn class_name<S: AsRef<str>>(
         nm: S,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.class_name(ci, nm.as_ref()))
     }
 
     /// Get the idiomatic Kotlin rendering of a function name.
-    pub fn fn_name<S: AsRef<str>>(nm: S) -> Result<String, askama::Error> {
+    pub fn fn_name<S: AsRef<str>>(nm: S, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.fn_name(nm.as_ref()))
     }
 
     /// Get the idiomatic Kotlin rendering of a variable name.
-    pub fn var_name<S: AsRef<str>>(nm: S) -> Result<String, askama::Error> {
+    pub fn var_name<S: AsRef<str>>(nm: S, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.var_name(nm.as_ref()))
     }
 
     /// Get the idiomatic Kotlin rendering of a variable name.
-    pub fn var_name_raw<S: AsRef<str>>(nm: S) -> Result<String, askama::Error> {
+    pub fn var_name_raw<S: AsRef<str>>(nm: S, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.var_name_raw(nm.as_ref()))
     }
 
     /// Get a String representing the name used for an individual enum variant.
-    pub fn variant_name(v: &Variant, config: &Config) -> Result<String, askama::Error> {
+    pub fn variant_name(v: &Variant, _: &dyn askama::Values, config: &Config) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.enum_variant_name(v.name(), config))
     }
 
-    pub fn error_variant_name(v: &Variant) -> Result<String, askama::Error> {
+    pub fn error_variant_name(v: &Variant, _: &dyn askama::Values) -> Result<String, askama::Error> {
         let name = v.name().to_string().to_upper_camel_case();
         Ok(KotlinCodeOracle.convert_error_suffix(&name))
     }
 
     /// Get the idiomatic Kotlin rendering of an FFI callback function name
-    pub fn ffi_callback_name<S: AsRef<str>>(nm: S) -> Result<String, askama::Error> {
+    pub fn ffi_callback_name<S: AsRef<str>>(nm: S, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.ffi_callback_name(nm.as_ref()))
     }
 
     /// Get the idiomatic Kotlin rendering of an FFI struct name
-    pub fn ffi_struct_name<S: AsRef<str>>(nm: S) -> Result<String, askama::Error> {
+    pub fn ffi_struct_name<S: AsRef<str>>(nm: S, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(KotlinCodeOracle.ffi_struct_name(nm.as_ref()))
     }
 
     pub fn async_poll(
         callable: impl Callable,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         let ffi_func = callable.ffi_rust_future_poll(ci);
@@ -1325,6 +1373,7 @@ mod filters {
 
     pub fn async_complete(
         callable: impl Callable,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         let ffi_func = callable.ffi_rust_future_complete(ci);
@@ -1348,6 +1397,7 @@ mod filters {
 
     pub fn async_free(
         callable: impl Callable,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         let ffi_func = callable.ffi_rust_future_free(ci);
@@ -1358,6 +1408,7 @@ mod filters {
 
     pub fn async_cancel(
         callable: impl Callable,
+        _: &dyn askama::Values,
         ci: &ComponentInterface,
     ) -> Result<String, askama::Error> {
         let ffi_func = callable.ffi_rust_future_cancel(ci);
@@ -1371,12 +1422,12 @@ mod filters {
     /// These are used to avoid name clashes with kotlin identifiers, but sometimes you want to
     /// render the name unquoted.  One example is the message property for errors where we want to
     /// display the name for the user.
-    pub fn unquote<S: AsRef<str>>(nm: S) -> Result<String, askama::Error> {
+    pub fn unquote<S: AsRef<str>>(nm: S, _: &dyn askama::Values) -> Result<String, askama::Error> {
         Ok(nm.as_ref().trim_matches('`').to_string())
     }
 
     /// Get the idiomatic Kotlin rendering of docstring
-    pub fn docstring<S: AsRef<str>>(docstring: S, spaces: &i32) -> Result<String, askama::Error> {
+    pub fn docstring<S: AsRef<str>>(docstring: S, _: &dyn askama::Values, spaces: &i32) -> Result<String, askama::Error> {
         let middle = textwrap::indent(&textwrap::dedent(docstring.as_ref()), " * ");
         let wrapped = format!("/**\n{middle}\n */");
 
@@ -1384,7 +1435,7 @@ mod filters {
         Ok(textwrap::indent(&wrapped, &" ".repeat(spaces)))
     }
 
-    pub fn repeat(string: &str, n: &i32) -> Result<String, askama::Error> {
+    pub fn repeat(string: &str, _: &dyn askama::Values, n: &i32) -> Result<String, askama::Error> {
         let n = usize::try_from(*n).unwrap_or_default();
         Ok(string.repeat(n))
     }
